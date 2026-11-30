@@ -1,6 +1,6 @@
 module github.com/openshift/assisted-installer
 
-go 1.21
+go 1.23.0
 
 require (
 	github.com/PuerkitoBio/rehttp v1.4.0
@@ -202,3 +202,5 @@ replace (
 )
 
 replace golang.org/x/net => github.com/openshift-sustaining/net v0.35.0-sec.4
+
+replace github.com/klauspost/compress => github.com/openshift-sustaining/compress v1.18.4-sec.1
