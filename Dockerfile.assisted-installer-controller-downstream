@@ -14,7 +14,7 @@ COPY --chown=${USER_UID} . /app
 WORKDIR /app
 RUN CGO_ENABLED=1 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -o assisted-installer-controller src/main/assisted-installer-controller/assisted_installer_main.go
 
-FROM registry.redhat.io/ubi9/ubi-minimal-pqc:latest@sha256:96833aa91862c13fe3a2df8c09c6321d5e71619bff1179ee1d71251174188c4a
+FROM registry.redhat.io/ubi9/ubi-minimal-pqc:latest@sha256:634691abff4461c902f152940a26d2dccdae6494b97b42cbb6b31ed3d5167b71
 ARG release=main
 ARG version=latest
 
