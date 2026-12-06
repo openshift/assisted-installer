@@ -25,6 +25,7 @@ import (
 	"unicode"
 
 	config_latest "github.com/coreos/ignition/v2/config/v3_2"
+	"github.com/coreos/ignition/v2/config/v3_2/types"
 	"github.com/go-openapi/swag"
 	"github.com/openshift/assisted-installer/src/config"
 	"github.com/openshift/assisted-installer/src/ops/execute"
@@ -916,27 +917,29 @@ func installerArgs(ignitionPath string, device string, extra []string) []string 
 	return append(allArgs, device)
 }
 
-func (o *ops) getPointedIgnitionAndCA(ignitionPath string) (string, string, error) {
+func (o *ops) getPointedIgnitionAndCA(ignitionPath string) (string, string, types.HTTPHeaders, error) {
 	b, err := os.ReadFile(ignitionPath)
 	if err != nil {
-		return "", "", errors.Wrapf(err, "failed to read ignition file %s", ignitionPath)
+		return "", "", nil, errors.Wrapf(err, "failed to read ignition file %s", ignitionPath)
 	}
 	conf, _, err := config_latest.ParseCompatibleVersion(b)
 	if err != nil {
-		return "", "", errors.Wrapf(err, "failed to parse ignition file %s", ignitionPath)
+		return "", "", nil, errors.Wrapf(err, "failed to parse ignition file %s", ignitionPath)
 	}
 	source := ""
+	var headers types.HTTPHeaders
 	for i := range conf.Ignition.Config.Merge {
 		r := &conf.Ignition.Config.Merge[i]
 		if r.Source != nil {
 			source = swag.StringValue(r.Source)
 			if source != "" {
+				headers = r.HTTPHeaders
 				break
 			}
 		}
 	}
 	if source == "" {
-		return "", "", errors.Errorf("source URL not found for ignition %s", ignitionPath)
+		return "", "", nil, errors.Errorf("source URL not found for ignition %s", ignitionPath)
 	}
 	ca := ""
 	for i := range conf.Ignition.Security.TLS.CertificateAuthorities {
@@ -944,13 +947,13 @@ func (o *ops) getPointedIgnitionAndCA(ignitionPath string) (string, string, erro
 		if r.Source != nil {
 			d, err := dataurl.DecodeString(swag.StringValue(r.Source))
 			if err != nil {
-				return "", "", err
+				return "", "", nil, err
 			}
 			ca = string(d.Data)
 			break
 		}
 	}
-	return source, ca, nil
+	return source, ca, headers, nil
 }
 
 func (o *ops) getEmbeddedIgnition(source string) ([]byte, error) {
@@ -969,7 +972,7 @@ func (o *ops) getEmbeddedIgnition(source string) ([]byte, error) {
 	return out.Bytes(), nil
 }
 
-func (o *ops) getIgnitionFromBoostrap(source, ca string) ([]byte, error) {
+func (o *ops) getIgnitionFromBoostrap(source, ca string, headers types.HTTPHeaders) ([]byte, error) {
 	parsedURL, err := url.Parse(source)
 	if err != nil || parsedURL == nil {
 		return nil, errors.Wrapf(err, "failed to parse ignition source URL - %s", source)
@@ -1001,7 +1004,18 @@ func (o *ops) getIgnitionFromBoostrap(source, ca string) ([]byte, error) {
 		return nil, err
 	}
 
-	req.Header.Add("Accept", ignitionContent)
+	parsedHeaders, err := headers.Parse()
+	if err != nil {
+		return nil, errors.Wrap(err, "failed to parse ignition HTTP headers")
+	}
+	for name, values := range parsedHeaders {
+		for _, value := range values {
+			req.Header.Add(name, value)
+		}
+	}
+	if req.Header.Get("Accept") == "" {
+		req.Header.Add("Accept", ignitionContent)
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, errors.Wrapf(err, "failed to get ignition from %s", source)
@@ -1017,20 +1031,20 @@ func (o *ops) getIgnitionFromBoostrap(source, ca string) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-func (o *ops) getMCSIgnition(source, ca string) ([]byte, error) {
+func (o *ops) getMCSIgnition(source, ca string, headers types.HTTPHeaders) ([]byte, error) {
 	if strings.HasPrefix(source, "data:") {
 		return o.getEmbeddedIgnition(source)
 	} else {
-		return o.getIgnitionFromBoostrap(source, ca)
+		return o.getIgnitionFromBoostrap(source, ca, headers)
 	}
 }
 
 func (o *ops) GetEncapsulatedMC(ignitionPath string) (*mcfgv1.MachineConfig, error) {
-	source, ca, err := o.getPointedIgnitionAndCA(ignitionPath)
+	source, ca, headers, err := o.getPointedIgnitionAndCA(ignitionPath)
 	if err != nil {
 		return nil, err
 	}
-	ignBytes, err := o.getMCSIgnition(source, ca)
+	ignBytes, err := o.getMCSIgnition(source, ca, headers)
 	if err != nil {
 		return nil, err
 	}
