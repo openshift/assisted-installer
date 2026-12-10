@@ -1470,7 +1470,7 @@ var _ = Describe("installer HostRoleMaster role", func() {
 				mockops.EXPECT().CreateManifests(gomock.Any(), gomock.Any()).Times(2)
 
 				wg.Add(1)
-				assistedController.PostInstallConfigsK8sClient(context.TODO(), &wg, "")
+				Expect(assistedController.PostInstallConfigsK8sClient(context.TODO(), &wg, "")).To(BeTrue())
 				wg.Wait()
 			})
 
@@ -1492,7 +1492,7 @@ var _ = Describe("installer HostRoleMaster role", func() {
 					defer GinkgoRecover()
 					ctx, cancel := context.WithTimeout(context.TODO(), 10*time.Millisecond)
 					defer cancel()
-					assistedController.PostInstallConfigsK8sClient(ctx, &wg, "")
+					Expect(assistedController.PostInstallConfigsK8sClient(ctx, &wg, "")).To(BeFalse())
 				}()
 				wg.Wait()
 			})
@@ -1510,7 +1510,7 @@ var _ = Describe("installer HostRoleMaster role", func() {
 					defer GinkgoRecover()
 					ctx, cancel := context.WithTimeout(context.TODO(), 10*time.Millisecond)
 					defer cancel()
-					assistedController.PostInstallConfigsK8sClient(ctx, &wg, "")
+					Expect(assistedController.PostInstallConfigsK8sClient(ctx, &wg, "")).To(BeFalse())
 				}()
 				wg.Wait()
 
@@ -1543,7 +1543,7 @@ var _ = Describe("installer HostRoleMaster role", func() {
 					defer GinkgoRecover()
 					ctx, cancel := context.WithTimeout(context.TODO(), 10*time.Millisecond)
 					defer cancel()
-					assistedController.PostInstallConfigsK8sClient(ctx, &wg, "")
+					Expect(assistedController.PostInstallConfigsK8sClient(ctx, &wg, "")).To(BeFalse())
 				}()
 				wg.Wait()
 			})
@@ -1578,7 +1578,7 @@ manifests:
 					defer GinkgoRecover()
 					ctx, cancel := context.WithTimeout(context.TODO(), 10*time.Millisecond)
 					defer cancel()
-					assistedController.PostInstallConfigsK8sClient(ctx, &wg, "")
+					Expect(assistedController.PostInstallConfigsK8sClient(ctx, &wg, "")).To(BeFalse())
 				}()
 				wg.Wait()
 
@@ -1615,7 +1615,19 @@ manifests:
 				mockops.EXPECT().CreateManifests(gomock.Any(), gomock.Any()).Times(2)
 
 				wg.Add(1)
-				assistedController.PostInstallConfigsK8sClient(context.TODO(), &wg, "")
+				Expect(assistedController.PostInstallConfigsK8sClient(context.TODO(), &wg, "")).To(BeTrue())
+				wg.Wait()
+			})
+
+			It("ConfigMap access forbidden - stops without applying", func() {
+				mockAllCapabilitiesEnabled()
+
+				mockk8sclient.EXPECT().GetConfigMap(assistedController.Namespace, "olm-operator-manifests").
+					Return(nil, apierrors.NewForbidden(apischema.GroupResource{Resource: "configmaps"}, "olm-operator-manifests", fmt.Errorf("denied"))).
+					Times(1)
+
+				wg.Add(1)
+				Expect(assistedController.PostInstallConfigsK8sClient(context.TODO(), &wg, "")).To(BeFalse())
 				wg.Wait()
 			})
 
@@ -1639,7 +1651,7 @@ manifests:
 					Return(emptyConfigMap, nil).Times(1)
 
 				wg.Add(1)
-				assistedController.PostInstallConfigsK8sClient(context.TODO(), &wg, "/tmp/kubeconfig")
+				Expect(assistedController.PostInstallConfigsK8sClient(context.TODO(), &wg, "/tmp/kubeconfig")).To(BeTrue())
 				wg.Wait()
 
 				// Should exit successfully with no operators to process

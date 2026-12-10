@@ -243,7 +243,7 @@ var _ = Describe("waitForOperatorManifests", func() {
 		l             = logrus.New()
 		ctrl          *gomock.Controller
 		mockk8sclient *k8s_client.MockK8SClient
-		done          chan struct{}
+		applied       chan bool
 	)
 
 	l.SetOutput(io.Discard)
@@ -251,34 +251,40 @@ var _ = Describe("waitForOperatorManifests", func() {
 	BeforeEach(func() {
 		ctrl = gomock.NewController(GinkgoT())
 		mockk8sclient = k8s_client.NewMockK8SClient(ctrl)
-		done = make(chan struct{})
+		applied = make(chan bool, 1)
 	})
 	AfterEach(func() {
 		ctrl.Finish()
 	})
 
-	It("returns true once the operator manifests have been applied", func() {
+	It("succeeds once the operator manifests have been applied", func() {
 		mockk8sclient.EXPECT().GetConfigMap(namespace, olmOperatorManifestsConfigMap).Return(&v1.ConfigMap{}, nil).Times(1)
-		close(done)
-		Expect(waitForOperatorManifests(mockk8sclient, namespace, done, time.Hour, l)).To(BeTrue())
+		applied <- true
+		Expect(waitForOperatorManifests(mockk8sclient, namespace, applied, time.Hour, l)).To(Succeed())
 	})
 
-	It("returns false when the operator manifests are not applied before the timeout", func() {
+	It("fails when the goroutine stops without applying the operator manifests", func() {
 		mockk8sclient.EXPECT().GetConfigMap(namespace, olmOperatorManifestsConfigMap).Return(&v1.ConfigMap{}, nil).Times(1)
-		Expect(waitForOperatorManifests(mockk8sclient, namespace, done, 10*time.Millisecond, l)).To(BeFalse())
+		applied <- false
+		Expect(waitForOperatorManifests(mockk8sclient, namespace, applied, time.Hour, l)).To(MatchError(ContainSubstring("stopped applying")))
+	})
+
+	It("fails when the operator manifests are not applied before the timeout", func() {
+		mockk8sclient.EXPECT().GetConfigMap(namespace, olmOperatorManifestsConfigMap).Return(&v1.ConfigMap{}, nil).Times(1)
+		Expect(waitForOperatorManifests(mockk8sclient, namespace, applied, 10*time.Millisecond, l)).To(MatchError(ContainSubstring("timed out")))
 	})
 
 	It("does not wait when there is no olm-operator-manifests ConfigMap", func() {
 		mockk8sclient.EXPECT().GetConfigMap(namespace, olmOperatorManifestsConfigMap).
 			Return(nil, apierrors.NewNotFound(schema.GroupResource{Resource: "configmaps"}, olmOperatorManifestsConfigMap)).Times(1)
-		result := make(chan bool, 1)
-		go func() { result <- waitForOperatorManifests(mockk8sclient, namespace, done, time.Hour, l) }()
-		Eventually(result, 5*time.Second).Should(Receive(BeTrue()))
+		result := make(chan error, 1)
+		go func() { result <- waitForOperatorManifests(mockk8sclient, namespace, applied, time.Hour, l) }()
+		Eventually(result, 5*time.Second).Should(Receive(BeNil()))
 	})
 
 	It("still waits when the ConfigMap lookup fails for another reason", func() {
 		mockk8sclient.EXPECT().GetConfigMap(namespace, olmOperatorManifestsConfigMap).Return(nil, fmt.Errorf("connection refused")).Times(1)
-		Expect(waitForOperatorManifests(mockk8sclient, namespace, done, 10*time.Millisecond, l)).To(BeFalse())
+		Expect(waitForOperatorManifests(mockk8sclient, namespace, applied, 10*time.Millisecond, l)).To(MatchError(ContainSubstring("timed out")))
 	})
 })
 

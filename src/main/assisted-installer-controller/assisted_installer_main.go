@@ -167,14 +167,15 @@ func main() {
 			logger.Warnf("cluster is SNO and assisted-service ephemeral, skipping access to assisted-service API")
 
 			wg.Add(1)
-			operatorManifestsDone := make(chan struct{})
+			operatorManifestsApplied := make(chan bool, 1)
 			go func() {
-				defer close(operatorManifestsDone)
-				assistedController.PostInstallConfigsK8sClient(mainContext, &wg, bootstrapKubeconfigForSNO)
+				operatorManifestsApplied <- assistedController.PostInstallConfigsK8sClient(mainContext, &wg, bootstrapKubeconfigForSNO)
 			}()
 
 			waitForInstallationAgentBasedInstaller(mainContext, kc, logger, false, 0)
-			waitForOperatorManifests(kc, Options.ControllerConfig.Namespace, operatorManifestsDone, waitForOperatorManifestsTimeout, logger)
+			if err := waitForOperatorManifests(kc, Options.ControllerConfig.Namespace, operatorManifestsApplied, waitForOperatorManifestsTimeout, logger); err != nil {
+				logger.WithError(err).Warn("Some operator CRs may be missing")
+			}
 			return
 		}
 		// With the agent-based installer, assisted-service runs on the bootstrap node.
@@ -220,13 +221,12 @@ func main() {
 
 	go assistedController.WaitAndUpdateNodesStatus(mainContext, &wg, removeUninitializedTaint)
 	wg.Add(1)
-	// Closed when PostInstallConfigsK8sClient returns, i.e. when it has finished
-	// applying the operator CRs. Only used by the agent-based installer.
-	operatorManifestsDone := make(chan struct{})
+	// Receives the result of PostInstallConfigsK8sClient, i.e. whether it applied
+	// the operator CRs. Only used by the agent-based installer.
+	operatorManifestsApplied := make(chan bool, 1)
 	if ephemeralService {
 		go func() {
-			defer close(operatorManifestsDone)
-			assistedController.PostInstallConfigsK8sClient(mainContext, &wg, "")
+			operatorManifestsApplied <- assistedController.PostInstallConfigsK8sClient(mainContext, &wg, "")
 		}()
 	} else {
 		go assistedController.PostInstallConfigs(mainContext, &wg)
@@ -251,7 +251,9 @@ func main() {
 		waitForInstallationAgentBasedInstaller(mainContext, kc, logger, removeUninitializedTaint, Options.ControllerConfig.ControlPlaneCount)
 		// Returning runs the deferred mainContextCancel(), which would stop the
 		// goroutine applying the operator CRs, so wait for it first.
-		waitForOperatorManifests(kc, Options.ControllerConfig.Namespace, operatorManifestsDone, waitForOperatorManifestsTimeout, logger)
+		if err := waitForOperatorManifests(kc, Options.ControllerConfig.Namespace, operatorManifestsApplied, waitForOperatorManifestsTimeout, logger); err != nil {
+			logger.WithError(err).Warn("Some operator CRs may be missing")
+		}
 	} else {
 		waitForInstallation(client, logger, assistedController)
 	}
@@ -415,32 +417,36 @@ func parsePullSecretToken(log logrus.FieldLogger, path string) (string, error) {
 }
 
 // waitForOperatorManifests waits until the goroutine that applies the Day-1 operator
-// CRs from the olm-operator-manifests ConfigMap has finished (done is closed), or
-// until timeout. It is called after the cluster is installed and before the
-// controller exits. Without it, exiting cancels the CR goroutine and any CR not yet
-// applied, e.g. because its operator's CSV or webhook isn't ready yet, is never
-// applied. It returns false if it stopped waiting because of the timeout.
+// CRs from the olm-operator-manifests ConfigMap has finished, or until timeout. The
+// goroutine sends on applied whether it applied the CRs. It is called after the
+// cluster is installed and before the controller exits. Without it, exiting cancels
+// the CR goroutine and any CR not yet applied, e.g. because its operator's CSV or
+// webhook isn't ready yet, is never applied. It returns an error if the CRs were not
+// applied, either because the goroutine stopped without applying them or because
+// the wait timed out. The controller can't do anything more about it than log it.
 //
 // assisted-service creates the ConfigMap only when there are operator CRs to apply,
 // and it is applied with the install manifests, long before ClusterVersion is
 // Available. So if it doesn't exist there is nothing to wait for. Any other lookup
 // error is treated as if it exists, since the wait is bounded.
-func waitForOperatorManifests(kc k8s_client.K8SClient, namespace string, done <-chan struct{}, timeout time.Duration, log logrus.FieldLogger) bool {
+func waitForOperatorManifests(kc k8s_client.K8SClient, namespace string, applied <-chan bool, timeout time.Duration, log logrus.FieldLogger) error {
 	if _, err := kc.GetConfigMap(namespace, olmOperatorManifestsConfigMap); err != nil {
 		if apierrors.IsNotFound(err) {
 			log.Infof("ConfigMap %s not found, no operator manifests to wait for", olmOperatorManifestsConfigMap)
-			return true
+			return nil
 		}
 		log.WithError(err).Warnf("Failed to get ConfigMap %s, waiting for operator manifests anyway", olmOperatorManifestsConfigMap)
 	}
 
 	log.Infof("Waiting up to %s for the operator manifests to be applied", timeout)
 	select {
-	case <-done:
+	case ok := <-applied:
+		if !ok {
+			return fmt.Errorf("stopped applying the operator manifests before all of them were applied")
+		}
 		log.Infof("Finished applying operator manifests")
-		return true
+		return nil
 	case <-time.After(timeout):
-		log.Warnf("Timed out after %s waiting for the operator manifests to be applied, some operator CRs may be missing", timeout)
-		return false
+		return fmt.Errorf("timed out after %s waiting for the operator manifests to be applied", timeout)
 	}
 }

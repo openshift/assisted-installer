@@ -112,7 +112,7 @@ type Controller interface {
 	WaitAndUpdateNodesStatus(ctx context.Context, wg *sync.WaitGroup, removeUninitializedTaint bool)
 	HackDNSAddressConflict(wg *sync.WaitGroup)
 	PostInstallConfigs(ctx context.Context, wg *sync.WaitGroup)
-	PostInstallConfigsK8sClient(ctx context.Context, wg *sync.WaitGroup, kubeconfigPath string)
+	PostInstallConfigsK8sClient(ctx context.Context, wg *sync.WaitGroup, kubeconfigPath string) bool
 	UpdateNodeLabels(ctx context.Context, wg *sync.WaitGroup)
 	UpdateBMHs(ctx context.Context, wg *sync.WaitGroup)
 	UploadLogs(ctx context.Context, wg *sync.WaitGroup, ephemeralService bool)
@@ -523,11 +523,15 @@ func (c *controller) PostInstallConfigs(ctx context.Context, wg *sync.WaitGroup)
 	c.sendCompleteInstallation(ctx, success, errMessage, data)
 }
 
-func (c *controller) PostInstallConfigsK8sClient(ctx context.Context, wg *sync.WaitGroup, kubeconfigPath string) {
+// PostInstallConfigsK8sClient applies the Day-1 operator CRs from the
+// olm-operator-manifests ConfigMap. It returns true only if they were applied, and
+// false if it stopped for any other reason, e.g. a permanent error or ctx was done.
+func (c *controller) PostInstallConfigsK8sClient(ctx context.Context, wg *sync.WaitGroup, kubeconfigPath string) bool {
 	defer func() {
 		c.log.Infof("Finished PostInstallConfigsK8sClient")
 		wg.Done()
 	}()
+	applied := false
 	err := utils.WaitForeverForPredicate(ctx, GeneralWaitInterval, func() bool {
 		// Get operator info from ConfigMap created by assisted-service
 		cm, err := c.kc.GetConfigMap(c.Namespace, "olm-operator-manifests")
@@ -591,6 +595,7 @@ func (c *controller) PostInstallConfigsK8sClient(ctx context.Context, wg *sync.W
 			c.log.Infof("Failed to apply manifests")
 		} else {
 			c.log.Infof("Successfully applied manifests")
+			applied = true
 			return true
 		}
 		return false
@@ -598,6 +603,7 @@ func (c *controller) PostInstallConfigsK8sClient(ctx context.Context, wg *sync.W
 	if err != nil {
 		c.log.Infof("Error in wait %s", err.Error())
 	}
+	return applied
 }
 
 func (c *controller) postInstallConfigs(ctx context.Context) (map[string]interface{}, error) {
