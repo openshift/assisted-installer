@@ -17,7 +17,7 @@ WORKDIR /app
 
 RUN CGO_ENABLED=1 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -tags strictfipsruntime -o installer src/main/main.go
 
-FROM registry.redhat.io/ubi9/ubi-minimal-pqc:latest@sha256:5aa843d15ba1cb9b3107c26261616a6491d5f8b492b16f359bb274a78d96b514
+FROM registry.redhat.io/ubi9/ubi-minimal-pqc:latest@sha256:796ebd120739af6983ec875b236db0d7cd6ef77a1a45c3bfe587e62a5d65da78
 ARG release=main
 ARG version=latest
 
