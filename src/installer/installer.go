@@ -373,10 +373,20 @@ func (i *installer) getEncapsulatedMC(ignitionPath string) (*mcfgv1.MachineConfi
 		if err != nil {
 			i.log.WithError(err).Warningf("failed to get encapsulated Machine Config")
 		}
+		// Note: a 401 or 403 does not change when the same request is retried, so stop waiting.
+		// Other errors, such as a 5xx while the ignition endpoint is not ready yet, are retried.
+		var httpErr *ops.IgnitionHTTPError
+		if stderrors.As(err, &httpErr) &&
+			(httpErr.StatusCode == http.StatusUnauthorized || httpErr.StatusCode == http.StatusForbidden) {
+			return true
+		}
 		return err == nil
 	})
 	if waitErr != nil {
 		return nil, stderrors.Join(waitErr, err)
+	}
+	if err != nil {
+		return nil, err
 	}
 	return mc, nil
 }
