@@ -350,6 +350,22 @@ var _ = Describe("Get encapsulated machine config", func() {
 			checkMcsIgnition(s.URL(), true, false, nil)
 			s.Close()
 		})
+		It("from bootstrap - returns the HTTP status when it is not 200 OK", func() {
+			s := ghttp.NewTLSServer()
+			s.RouteToHandler("GET", "/",
+				func(w http.ResponseWriter, req *http.Request) {
+					http.Error(w, "Unauthorized", http.StatusUnauthorized)
+				})
+			ignitionPath := buildPointerIgnitionFile(s.URL(), true, nil)
+			defer func() {
+				_ = os.RemoveAll(ignitionPath)
+			}()
+			o := NewOps(l, nil)
+			mc, err := o.GetEncapsulatedMC(ignitionPath)
+			Expect(err).To(MatchError(&IgnitionHTTPError{URL: s.URL(), StatusCode: http.StatusUnauthorized}))
+			Expect(mc).To(BeNil())
+			s.Close()
+		})
 		It("from bootstrap - with http no cert should succeed", func() {
 			s := ghttp.NewServer()
 			s.RouteToHandler("GET", "/",

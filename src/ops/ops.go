@@ -972,6 +972,16 @@ func (o *ops) getEmbeddedIgnition(source string) ([]byte, error) {
 	return out.Bytes(), nil
 }
 
+// IgnitionHTTPError is returned when the ignition endpoint answers with a status other than 200 OK.
+type IgnitionHTTPError struct {
+	URL        string
+	StatusCode int
+}
+
+func (e *IgnitionHTTPError) Error() string {
+	return fmt.Sprintf("failed to get ignition from %s: HTTP status %d", e.URL, e.StatusCode)
+}
+
 func (o *ops) getIgnitionFromBoostrap(source, ca string, headers types.HTTPHeaders) ([]byte, error) {
 	parsedURL, err := url.Parse(source)
 	if err != nil || parsedURL == nil {
@@ -1022,6 +1032,9 @@ func (o *ops) getIgnitionFromBoostrap(source, ca string, headers types.HTTPHeade
 	}
 
 	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, &IgnitionHTTPError{URL: source, StatusCode: resp.StatusCode}
+	}
 	var buf bytes.Buffer
 	_, err = io.Copy(&buf, resp.Body)
 	if err != nil {
