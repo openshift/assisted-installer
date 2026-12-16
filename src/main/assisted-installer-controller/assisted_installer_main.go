@@ -25,6 +25,8 @@ import (
 	"github.com/openshift/assisted-service/pkg/secretdump"
 	"github.com/sirupsen/logrus"
 	gomock "go.uber.org/mock/gomock"
+	certificatesv1 "k8s.io/api/certificates/v1"
+	v1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 )
 
@@ -35,7 +37,14 @@ var (
 	// How long the agent-based controller keeps running after the cluster is
 	// installed, to finish applying the Day-1 operator CRs.
 	waitForOperatorManifestsTimeout = 20 * time.Minute
+	// How long the agent-based controller keeps approving CSRs after all expected
+	// control-plane nodes have joined, waiting for their kubelet serving CSRs.
+	waitForServingCSRsTimeout = 10 * time.Minute
 )
+
+// kube-controller-manager deletes approved CSRs after an hour, so a node that joined
+// longer ago than this may no longer have an approved kubelet serving CSR to find.
+const approvedCSRRetention = 1 * time.Hour
 
 var Options struct {
 	ControllerConfig assistedinstallercontroller.ControllerConfig
@@ -310,12 +319,18 @@ func waitForInstallation(client inventory_client.InventoryClient, log logrus.Fie
 // unavailable.
 //
 // When expectedNodes > 0, the function waits not only for ClusterVersion Available=True
-// but also for all expected nodes to join the cluster. This prevents the controller
-// from exiting before the rendezvous (bootstrap) node has rebooted and joined,
-// which is necessary because the controller's ApproveCsrs goroutine must keep
-// running to approve the rendezvous node's kubelet CSRs.
+// but also for all expected nodes to join the cluster, and then for their kubelet
+// serving CSRs to be approved. This prevents the controller from exiting before the
+// rendezvous (bootstrap) node has rebooted and joined, which is necessary because
+// returning cancels the controller's ApproveCsrs goroutine, and nothing else approves
+// the rendezvous node's kubelet CSRs. The node creates its serving CSR a few seconds
+// after its Node object, so waiting only for the Node is not enough. Without an
+// approved serving CSR the kubelet has no serving certificate, and logs, exec and
+// port-forward to the node fail. The wait for serving CSRs is bounded by
+// waitForServingCSRsTimeout.
 func waitForInstallationAgentBasedInstaller(ctx context.Context, kubeClient k8s_client.K8SClient, log logrus.FieldLogger, removeUninitializedTaint bool, expectedNodes int) {
 	clusterVersionAvailable := false
+	var allNodesJoinedAt time.Time
 	ticker := time.NewTicker(waitForInstallationInterval)
 	defer ticker.Stop()
 	for {
@@ -360,8 +375,24 @@ func waitForInstallationAgentBasedInstaller(ctx context.Context, kubeClient k8s_
 			if err != nil {
 				log.WithError(err).Errorf("Failed to list control-plane nodes while waiting for all nodes to join")
 			} else if len(nodes.Items) >= expectedNodes {
-				log.Infof("All expected control-plane nodes have joined the cluster (%d/%d)", len(nodes.Items), expectedNodes)
-				return
+				if allNodesJoinedAt.IsZero() {
+					log.Infof("All expected control-plane nodes have joined the cluster (%d/%d)", len(nodes.Items), expectedNodes)
+					allNodesJoinedAt = time.Now()
+				}
+				missing, err := nodesWithoutApprovedServingCSR(kubeClient, nodes, time.Now())
+				if err != nil {
+					log.WithError(err).Error("Failed to list CSRs while waiting for kubelet serving CSRs")
+				} else if len(missing) == 0 {
+					log.Info("All control-plane nodes have an approved kubelet serving CSR")
+					return
+				}
+				if time.Since(allNodesJoinedAt) >= waitForServingCSRsTimeout {
+					log.Warnf("Timed out after %s waiting for kubelet serving CSRs to be approved for nodes %v", waitForServingCSRsTimeout, missing)
+					return
+				}
+				if err == nil {
+					log.Infof("Waiting for kubelet serving CSRs to be approved for nodes %v", missing)
+				}
 			} else {
 				log.Infof("Waiting for all control-plane nodes to join the cluster (%d/%d)", len(nodes.Items), expectedNodes)
 			}
@@ -376,6 +407,47 @@ func waitForInstallationAgentBasedInstaller(ctx context.Context, kubeClient k8s_
 		case <-ticker.C:
 		}
 	}
+}
+
+// nodesWithoutApprovedServingCSR returns the names of the given nodes that don't have
+// an approved kubelet serving CSR. Nodes created more than approvedCSRRetention before
+// now are skipped, since their approved CSRs may already have been deleted. CSRs are
+// only listed if there is a node to check.
+func nodesWithoutApprovedServingCSR(kubeClient k8s_client.K8SClient, nodes *v1.NodeList, now time.Time) ([]string, error) {
+	var recent []string
+	for _, node := range nodes.Items {
+		if now.Sub(node.CreationTimestamp.Time) < approvedCSRRetention {
+			recent = append(recent, node.Name)
+		}
+	}
+	if len(recent) == 0 {
+		return nil, nil
+	}
+
+	csrs, err := kubeClient.ListCsrs()
+	if err != nil {
+		return nil, err
+	}
+	approved := make(map[string]bool)
+	for _, csr := range csrs.Items {
+		if csr.Spec.SignerName != certificatesv1.KubeletServingSignerName {
+			continue
+		}
+		for _, condition := range csr.Status.Conditions {
+			if condition.Type == certificatesv1.CertificateApproved {
+				approved[strings.TrimPrefix(csr.Spec.Username, "system:node:")] = true
+				break
+			}
+		}
+	}
+
+	var missing []string
+	for _, name := range recent {
+		if !approved[name] {
+			missing = append(missing, name)
+		}
+	}
+	return missing, nil
 }
 
 func didInstallationFinish(clusterStatus string, log logrus.FieldLogger, status *assistedinstallercontroller.ControllerStatus) bool {
