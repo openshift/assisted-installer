@@ -4,13 +4,13 @@ lockfileVendor: redhat
 arches:
 - arch: aarch64
   packages:
-  - url: https://cdn.redhat.com/content/dist/layered/rhel9/aarch64/rhocp/4.17/os/Packages/o/openshift-clients-4.17.0-202610221631.p2.g28d0040.assembly.stream.el9.aarch64.rpm
+  - url: https://cdn.redhat.com/content/dist/layered/rhel9/aarch64/rhocp/4.17/os/Packages/o/openshift-clients-4.17.0-202612110122.p2.g4bdd7f6.assembly.stream.el9.aarch64.rpm
     repoid: rhocp-4.17-for-rhel-9-aarch64-rpms
-    size: 55884568
-    checksum: sha256:17b9781fcdc4aa6a5cd531f3fe101e0aa0016e510605f7642568204f3f786021
+    size: 55855906
+    checksum: sha256:38fc62a49a43f0f9ba6f9137a2391e25f4570e49b4613dd30f762af29aba4dec
     name: openshift-clients
-    evr: 4.17.0-202610221631.p2.g28d0040.assembly.stream.el9
-    sourcerpm: openshift-clients-4.17.0-202610221631.p2.g28d0040.assembly.stream.el9.src.rpm
+    evr: 4.17.0-202612110122.p2.g4bdd7f6.assembly.stream.el9
+    sourcerpm: openshift-clients-4.17.0-202612110122.p2.g4bdd7f6.assembly.stream.el9.src.rpm
   - url: https://cdn.redhat.com/content/dist/rhel9/9/aarch64/baseos/os/Packages/b/bash-completion-2.11-5.el9.noarch.rpm
     repoid: rhel-9-for-aarch64-baseos-rpms
     size: 469639
@@ -85,13 +85,13 @@ arches:
   module_metadata: []
 - arch: ppc64le
   packages:
-  - url: https://cdn.redhat.com/content/dist/layered/rhel9/ppc64le/rhocp/4.17/os/Packages/o/openshift-clients-4.17.0-202610221631.p2.g28d0040.assembly.stream.el9.ppc64le.rpm
+  - url: https://cdn.redhat.com/content/dist/layered/rhel9/ppc64le/rhocp/4.17/os/Packages/o/openshift-clients-4.17.0-202612110122.p2.g4bdd7f6.assembly.stream.el9.ppc64le.rpm
     repoid: rhocp-4.17-for-rhel-9-ppc64le-rpms
-    size: 52716949
-    checksum: sha256:d794493ca525e2cc0962126cc06fad5c0f06fb6b64ef6d1b89be52f3d56b4fec
+    size: 52731111
+    checksum: sha256:20d4b08400acfb894efdbafcababa6ce68ef72fe3485de1de3c9b353785fef7a
     name: openshift-clients
-    evr: 4.17.0-202610221631.p2.g28d0040.assembly.stream.el9
-    sourcerpm: openshift-clients-4.17.0-202610221631.p2.g28d0040.assembly.stream.el9.src.rpm
+    evr: 4.17.0-202612110122.p2.g4bdd7f6.assembly.stream.el9
+    sourcerpm: openshift-clients-4.17.0-202612110122.p2.g4bdd7f6.assembly.stream.el9.src.rpm
   - url: https://cdn.redhat.com/content/dist/rhel9/9/ppc64le/baseos/os/Packages/b/bash-completion-2.11-5.el9.noarch.rpm
     repoid: rhel-9-for-ppc64le-baseos-rpms
     size: 469639
@@ -166,13 +166,13 @@ arches:
   module_metadata: []
 - arch: s390x
   packages:
-  - url: https://cdn.redhat.com/content/dist/layered/rhel9/s390x/rhocp/4.17/os/Packages/o/openshift-clients-4.17.0-202610221631.p2.g28d0040.assembly.stream.el9.s390x.rpm
+  - url: https://cdn.redhat.com/content/dist/layered/rhel9/s390x/rhocp/4.17/os/Packages/o/openshift-clients-4.17.0-202612110122.p2.g4bdd7f6.assembly.stream.el9.s390x.rpm
     repoid: rhocp-4.17-for-rhel-9-s390x-rpms
-    size: 54447286
-    checksum: sha256:f8dfe7d54f76d2d385b14ba90d0e944f7e235aedc592bdcfa84021509844912a
+    size: 54449532
+    checksum: sha256:c0d8ae60d484864ffdda2f5f887f35dd82651a17df91d56ab9a4a353d564f63f
     name: openshift-clients
-    evr: 4.17.0-202610221631.p2.g28d0040.assembly.stream.el9
-    sourcerpm: openshift-clients-4.17.0-202610221631.p2.g28d0040.assembly.stream.el9.src.rpm
+    evr: 4.17.0-202612110122.p2.g4bdd7f6.assembly.stream.el9
+    sourcerpm: openshift-clients-4.17.0-202612110122.p2.g4bdd7f6.assembly.stream.el9.src.rpm
   - url: https://cdn.redhat.com/content/dist/rhel9/9/s390x/baseos/os/Packages/b/bash-completion-2.11-5.el9.noarch.rpm
     repoid: rhel-9-for-s390x-baseos-rpms
     size: 469639
@@ -247,13 +247,13 @@ arches:
   module_metadata: []
 - arch: x86_64
   packages:
-  - url: https://cdn.redhat.com/content/dist/layered/rhel9/x86_64/rhocp/4.17/os/Packages/o/openshift-clients-4.17.0-202610221631.p2.g28d0040.assembly.stream.el9.x86_64.rpm
+  - url: https://cdn.redhat.com/content/dist/layered/rhel9/x86_64/rhocp/4.17/os/Packages/o/openshift-clients-4.17.0-202612110122.p2.g4bdd7f6.assembly.stream.el9.x86_64.rpm
     repoid: rhocp-4.17-for-rhel-9-x86_64-rpms
-    size: 56564679
-    checksum: sha256:d84ae29b2ece07f01070bc7a6feebc63fab8fc095ec370d616efbde860311e2c
+    size: 56629574
+    checksum: sha256:0161b8f852f3cdc82e22182790ca7526fc687dd71d3509c2094e84152ce59bf4
     name: openshift-clients
-    evr: 4.17.0-202610221631.p2.g28d0040.assembly.stream.el9
-    sourcerpm: openshift-clients-4.17.0-202610221631.p2.g28d0040.assembly.stream.el9.src.rpm
+    evr: 4.17.0-202612110122.p2.g4bdd7f6.assembly.stream.el9
+    sourcerpm: openshift-clients-4.17.0-202612110122.p2.g4bdd7f6.assembly.stream.el9.src.rpm
   - url: https://cdn.redhat.com/content/dist/rhel9/9/x86_64/baseos/os/Packages/b/bash-completion-2.11-5.el9.noarch.rpm
     repoid: rhel-9-for-x86_64-baseos-rpms
     size: 469639
