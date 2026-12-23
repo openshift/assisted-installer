@@ -81,9 +81,11 @@ func (mr *MockControllerMockRecorder) PostInstallConfigs(ctx, wg any) *gomock.Ca
 }
 
 // PostInstallConfigsK8sClient mocks base method.
-func (m *MockController) PostInstallConfigsK8sClient(ctx context.Context, wg *sync.WaitGroup, kubeconfigPath string) {
+func (m *MockController) PostInstallConfigsK8sClient(ctx context.Context, wg *sync.WaitGroup, kubeconfigPath string) bool {
 	m.ctrl.T.Helper()
-	m.ctrl.Call(m, "PostInstallConfigsK8sClient", ctx, wg, kubeconfigPath)
+	ret := m.ctrl.Call(m, "PostInstallConfigsK8sClient", ctx, wg, kubeconfigPath)
+	ret0, _ := ret[0].(bool)
+	return ret0
 }
 
 // PostInstallConfigsK8sClient indicates an expected call of PostInstallConfigsK8sClient.
