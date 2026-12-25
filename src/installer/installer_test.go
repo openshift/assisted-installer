@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"testing"
@@ -1785,5 +1786,44 @@ var _ = Describe("Testing installer.waitForMCAnnotationsConsistent", func() {
 
 			itShouldFailWhenContextExpires()
 		})
+	})
+})
+
+var _ = Describe("Testing installer.getEncapsulatedMC", func() {
+	var (
+		ctrl         *gomock.Controller
+		mockops      *ops.MockOps
+		installerObj *installer
+	)
+
+	BeforeEach(func() {
+		ctrl = gomock.NewController(GinkgoT())
+		mockops = ops.NewMockOps(ctrl)
+		installerObj = NewAssistedInstaller(logrus.New(), config.Config{}, mockops, nil, nil, nil, nil)
+	})
+
+	AfterEach(func() {
+		ctrl.Finish()
+	})
+
+	It("stops retrying when the ignition endpoint returns 401", func() {
+		httpErr := &ops.IgnitionHTTPError{URL: "https://ignition", StatusCode: http.StatusUnauthorized}
+		mockops.EXPECT().GetEncapsulatedMC(gomock.Any()).Return(nil, httpErr).Times(1)
+
+		mc, err := installerObj.getEncapsulatedMC("ignition-path")
+		Expect(err).To(MatchError(httpErr))
+		Expect(mc).To(BeNil())
+	})
+
+	It("retries when the ignition endpoint returns 511", func() {
+		gomock.InOrder(
+			mockops.EXPECT().GetEncapsulatedMC(gomock.Any()).Return(nil,
+				&ops.IgnitionHTTPError{URL: "https://ignition", StatusCode: http.StatusNetworkAuthenticationRequired}),
+			mockops.EXPECT().GetEncapsulatedMC(gomock.Any()).Return(&mcfgv1.MachineConfig{}, nil),
+		)
+
+		mc, err := installerObj.getEncapsulatedMC("ignition-path")
+		Expect(err).ToNot(HaveOccurred())
+		Expect(mc).ToNot(BeNil())
 	})
 })
