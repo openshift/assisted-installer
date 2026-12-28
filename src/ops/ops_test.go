@@ -203,12 +203,13 @@ var _ = Describe("Get encapsulated machine config", func() {
 		s.Close()
 	})
 
-	buildPointerIgnition := func(source string, withCert bool) types.Config {
+	buildPointerIgnition := func(source string, withCert bool, headers types.HTTPHeaders) types.Config {
 		ret := types.Config{}
 		ret.Ignition.Version = "3.2.0"
 		ret.Ignition.Config.Merge = append(ret.Ignition.Config.Merge,
 			types.Resource{
-				Source: swag.String(source),
+				Source:      swag.String(source),
+				HTTPHeaders: headers,
 			})
 
 		if !withCert {
@@ -223,8 +224,8 @@ var _ = Describe("Get encapsulated machine config", func() {
 		return ret
 	}
 
-	buildPointerIgnitionFile := func(source string, withCert bool) string {
-		cfg := buildPointerIgnition(source, withCert)
+	buildPointerIgnitionFile := func(source string, withCert bool, headers types.HTTPHeaders) string {
+		cfg := buildPointerIgnition(source, withCert, headers)
 		b, err := json.Marshal(&cfg)
 		Expect(err).ToNot(HaveOccurred())
 		f, err := os.CreateTemp("", "ign")
@@ -235,22 +236,29 @@ var _ = Describe("Get encapsulated machine config", func() {
 		return f.Name()
 	}
 	Context("get pointed ignition", func() {
-		checkSource := func(source string) {
-			ignitionPath := buildPointerIgnitionFile(source, true)
+		checkSource := func(source string, expectedHeaders types.HTTPHeaders) {
+			ignitionPath := buildPointerIgnitionFile(source, true, expectedHeaders)
 			defer func() {
 				_ = os.RemoveAll(ignitionPath)
 			}()
 			o := NewOps(l, nil).(*ops)
-			ign, ca, err := o.getPointedIgnitionAndCA(ignitionPath)
+			ign, ca, headers, err := o.getPointedIgnitionAndCA(ignitionPath)
 			Expect(err).ToNot(HaveOccurred())
 			Expect(ign).To(Equal(source))
 			Expect(ca).To(Equal(string(localhostCert)))
+			Expect(headers).To(Equal(expectedHeaders))
 		}
 		It("from bootstrap", func() {
-			checkSource("https://abc.com")
+			checkSource("https://abc.com", nil)
 		})
 		It("embedded", func() {
-			checkSource(dataurl.EncodeBytes([]byte("source")))
+			checkSource(dataurl.EncodeBytes([]byte("source")), nil)
+		})
+		It("from bootstrap with http headers", func() {
+			checkSource("https://abc.com", types.HTTPHeaders{
+				{Name: "Authorization", Value: swag.String("Bearer token")},
+				{Name: "X-Custom-Header", Value: swag.String("custom-value")},
+			})
 		})
 	})
 
@@ -288,8 +296,8 @@ var _ = Describe("Get encapsulated machine config", func() {
 			Expect(err).ToNot(HaveOccurred())
 			return string(b)
 		}
-		checkMcsIgnition := func(source string, withCert bool, shouldSucceed bool) {
-			ignitionPath := buildPointerIgnitionFile(source, withCert)
+		checkMcsIgnition := func(source string, withCert bool, shouldSucceed bool, headers types.HTTPHeaders) {
+			ignitionPath := buildPointerIgnitionFile(source, withCert, headers)
 			defer func() {
 				_ = os.RemoveAll(ignitionPath)
 			}()
@@ -320,7 +328,7 @@ var _ = Describe("Get encapsulated machine config", func() {
 			}
 		})
 		It("from bootstrap - non existant URL", func() {
-			checkMcsIgnition("https://127.0.0.1:44", true, false)
+			checkMcsIgnition("https://127.0.0.1:44", true, false, nil)
 		})
 		It("from bootstrap - success", func() {
 			s := ghttp.NewTLSServer()
@@ -329,7 +337,7 @@ var _ = Describe("Get encapsulated machine config", func() {
 					_, err := io.WriteString(w, buildMcsIgnition(osImageURL, kernelArguments))
 					Expect(err).ToNot(HaveOccurred())
 				})
-			checkMcsIgnition(s.URL(), true, true)
+			checkMcsIgnition(s.URL(), true, true, nil)
 			s.Close()
 		})
 		It("from bootstrap - empty response", func() {
@@ -339,7 +347,7 @@ var _ = Describe("Get encapsulated machine config", func() {
 					_, err := io.WriteString(w, "")
 					Expect(err).ToNot(HaveOccurred())
 				})
-			checkMcsIgnition(s.URL(), true, false)
+			checkMcsIgnition(s.URL(), true, false, nil)
 			s.Close()
 		})
 		It("from bootstrap - with http no cert should succeed", func() {
@@ -349,7 +357,7 @@ var _ = Describe("Get encapsulated machine config", func() {
 					_, err := io.WriteString(w, buildMcsIgnition(osImageURL, kernelArguments))
 					Expect(err).ToNot(HaveOccurred())
 				})
-			checkMcsIgnition(s.URL(), false, true)
+			checkMcsIgnition(s.URL(), false, true, nil)
 			s.Close()
 		})
 		It("from bootstrap - with http with cert should succeed", func() {
@@ -359,7 +367,7 @@ var _ = Describe("Get encapsulated machine config", func() {
 					_, err := io.WriteString(w, buildMcsIgnition(osImageURL, kernelArguments))
 					Expect(err).ToNot(HaveOccurred())
 				})
-			checkMcsIgnition(s.URL(), true, true)
+			checkMcsIgnition(s.URL(), true, true, nil)
 			s.Close()
 		})
 		It("from bootstrap - with https with cert should succeed", func() {
@@ -369,7 +377,7 @@ var _ = Describe("Get encapsulated machine config", func() {
 					_, err := io.WriteString(w, buildMcsIgnition(osImageURL, kernelArguments))
 					Expect(err).ToNot(HaveOccurred())
 				})
-			checkMcsIgnition(s.URL(), true, true)
+			checkMcsIgnition(s.URL(), true, true, nil)
 			s.Close()
 		})
 		It("from bootstrap - with https no cert should fail", func() {
@@ -379,11 +387,41 @@ var _ = Describe("Get encapsulated machine config", func() {
 					_, err := io.WriteString(w, buildMcsIgnition(osImageURL, kernelArguments))
 					Expect(err).ToNot(HaveOccurred())
 				})
-			checkMcsIgnition(s.URL(), false, false)
+			checkMcsIgnition(s.URL(), false, false, nil)
+			s.Close()
+		})
+		It("from bootstrap - forwards ignition http headers", func() {
+			s := ghttp.NewTLSServer()
+			s.RouteToHandler("GET", "/",
+				func(w http.ResponseWriter, req *http.Request) {
+					Expect(req.Header.Get("Authorization")).To(Equal("Bearer token"))
+					Expect(req.Header.Get("X-Custom-Header")).To(Equal("custom-value"))
+					Expect(req.Header.Get("Accept")).To(Equal(ignitionContent))
+					_, err := io.WriteString(w, buildMcsIgnition(osImageURL, kernelArguments))
+					Expect(err).ToNot(HaveOccurred())
+				})
+			checkMcsIgnition(s.URL(), true, true, types.HTTPHeaders{
+				{Name: "Authorization", Value: swag.String("Bearer token")},
+				{Name: "X-Custom-Header", Value: swag.String("custom-value")},
+			})
+			s.Close()
+		})
+		It("from bootstrap - does not override provided Accept header", func() {
+			s := ghttp.NewTLSServer()
+			accept := "application/vnd.coreos.ignition+json; version=3.2.0"
+			s.RouteToHandler("GET", "/",
+				func(w http.ResponseWriter, req *http.Request) {
+					Expect(req.Header.Values("Accept")).To(Equal([]string{accept}))
+					_, err := io.WriteString(w, buildMcsIgnition(osImageURL, kernelArguments))
+					Expect(err).ToNot(HaveOccurred())
+				})
+			checkMcsIgnition(s.URL(), true, true, types.HTTPHeaders{
+				{Name: "Accept", Value: swag.String(accept)},
+			})
 			s.Close()
 		})
 		It("embedded - success", func() {
-			checkMcsIgnition(dataurl.EncodeBytes(compress([]byte(buildMcsIgnition(osImageURL, kernelArguments)))), true, true)
+			checkMcsIgnition(dataurl.EncodeBytes(compress([]byte(buildMcsIgnition(osImageURL, kernelArguments)))), true, true, nil)
 		})
 	})
 })
