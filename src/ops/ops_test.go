@@ -682,8 +682,13 @@ var _ = Describe("get number of reboots", func() {
 
 var _ = Describe("WriteImageToExistingRoot", func() {
 	const (
-		osImage      = "quay.io/openshift-release-dev/ocp-v4.0-art-dev@sha256:d21f2ed754a66d18b0a13a59434fa4dc36abd4320e78f3be83a3e29e21e3c2f9"
-		ignitionPath = "/tmp/ignition.ign"
+		osImage        = "quay.io/openshift-release-dev/ocp-v4.0-art-dev@sha256:d21f2ed754a66d18b0a13a59434fa4dc36abd4320e78f3be83a3e29e21e3c2f9"
+		ignitionPath   = "/tmp/ignition.ign"
+		copyScriptPath = "/ostree/deploy/install/deploy/abc/usr/lib/dracut/modules.d/35coreos-network/coreos-copy-firstboot-network.sh"
+		oldCopyScript  = "bootmnt=/mnt/boot_partition\nbootdev=/dev/disk/by-label/boot\n"
+		newCopyScript  = "etc_firstboot_network_dir=\"/etc/coreos-firstboot-network\"\n"
+		keyfilePath    = "/etc/NetworkManager/system-connections/eth0.nmconnection"
+		blsInitrd      = "/ostree/install-abc/initramfs.img"
 	)
 	var (
 		l        = logrus.New()
@@ -710,6 +715,10 @@ var _ = Describe("WriteImageToExistingRoot", func() {
 		}
 	})
 
+	AfterEach(func() {
+		ctrl.Finish()
+	})
+
 	expectRemount := func() {
 		expectExec("", nil, "mount", "/sysroot", "-o", "remount,rw")
 		expectExec("", nil, "mount", "/boot", "-o", "remount,rw")
@@ -719,6 +728,48 @@ var _ = Describe("WriteImageToExistingRoot", func() {
 		expectExec("", nil, "mkdir", "/boot/ignition")
 		expectExec("", nil, "cp", ignitionPath, "/boot/ignition/config.ign")
 		expectExec("", nil, "touch", "/boot/ignition.firstboot")
+	}
+
+	expectDeployWithoutNodeImage := func() {
+		expectRemount()
+		expectExec("", fmt.Errorf("does not exist"), "stat", "/ostree/repo/refs/heads/coreos/node-image")
+		expectExec("", nil, "ostree", "admin", "stateroot-init", "install")
+		expectExec("", nil, "ostree", "container", "image", "deploy",
+			"--stateroot", "install",
+			"--sysroot", "/",
+			"--authfile", "/root/.docker/config.json",
+			"--karg", "$ignition_firstboot",
+			"--karg", defaultIgnitionPlatformId,
+			"--image", osImage)
+		expectExec("", nil, "ostree", "admin", "finalize-staged")
+	}
+
+	expectDetectCopyScript := func(script string) {
+		expectExec(copyScriptPath+"\n", nil, "find", "/ostree/deploy/install/deploy",
+			"-name", "coreos-copy-firstboot-network.sh")
+		expectExec(script, nil, "cat", copyScriptPath)
+	}
+
+	expectBootNetworkCopy := func(keyfileDir string) {
+		expectExec("", nil, "mkdir", "/boot/coreos-firstboot-network")
+		expectExec("", nil, "rsync", "-avL", "--exclude=*/",
+			keyfileDir+"/", "/boot/coreos-firstboot-network/")
+		expectExec("", nil, "touch", "/boot/coreos-firstboot-network.deliberate")
+	}
+
+	expectInitramfsEmbed := func(keyfileDir, keyfile, arch string) {
+		expectExec(keyfile+"\n", nil, "find", "-L", keyfileDir, "-maxdepth", "1", "-type", "f")
+		expectExec("", nil, "coreos-installer", "pxe", "network", "wrap",
+			"-k", keyfile, "-o", "/run/assisted-firstboot-network.img")
+		expectExec("ostree-1-rhcos.conf\nostree-2-install.conf\n", nil, "ls", "-1", "/boot/loader/entries")
+		expectExec("title install\ninitrd "+blsInitrd+"\n", nil, "cat", "/boot/loader/entries/ostree-2-install.conf")
+		expectExec("", nil, "dd",
+			"if=/run/assisted-firstboot-network.img",
+			"of=/boot"+blsInitrd,
+			"oflag=append",
+			"conv=notrunc")
+		expectExec("", nil, "rm", "-f", "/run/assisted-firstboot-network.img")
+		expectExec(arch, nil, "uname", "-m")
 	}
 
 	It("runs the correct commands when the node image ref doesn't exist", func() {
@@ -758,46 +809,75 @@ var _ = Describe("WriteImageToExistingRoot", func() {
 		Expect(o.WriteImageToExistingRoot(io.Discard, ignitionPath, nil)).To(Succeed())
 	})
 
-	It("copies the network files when -n is provided", func() {
-		expectRemount()
-		expectExec("", fmt.Errorf("does not exist"), "stat", "/ostree/repo/refs/heads/coreos/node-image")
-		expectExec("", nil, "ostree", "admin", "stateroot-init", "install")
-		expectExec("", nil, "ostree", "container", "image", "deploy",
-			"--stateroot", "install",
-			"--sysroot", "/",
-			"--authfile", "/root/.docker/config.json",
-			"--karg", "$ignition_firstboot",
-			"--karg", defaultIgnitionPlatformId,
-			"--image", osImage)
-		expectExec("", nil, "ostree", "admin", "finalize-staged")
-
-		expectExec("", nil, "mkdir", "/boot/coreos-firstboot-network")
-		expectExec("", nil, "rsync", "-avL", "--exclude=*/",
-			"/etc/NetworkManager/system-connections/", "/boot/coreos-firstboot-network/")
-		expectExec("", nil, "touch", "/boot/coreos-firstboot-network.deliberate")
+	It("copies the network files to /boot when -n is provided on an older target", func() {
+		expectDeployWithoutNodeImage()
+		expectDetectCopyScript(oldCopyScript)
+		expectBootNetworkCopy("/etc/NetworkManager/system-connections")
 		expectIgnitionSetup()
 
 		installerArgs := []string{"-n"}
 		Expect(o.WriteImageToExistingRoot(io.Discard, ignitionPath, installerArgs)).To(Succeed())
 	})
 
-	It("copies the network files when --copy-network is provided", func() {
-		expectRemount()
-		expectExec("", fmt.Errorf("does not exist"), "stat", "/ostree/repo/refs/heads/coreos/node-image")
-		expectExec("", nil, "ostree", "admin", "stateroot-init", "install")
-		expectExec("", nil, "ostree", "container", "image", "deploy",
-			"--stateroot", "install",
-			"--sysroot", "/",
-			"--authfile", "/root/.docker/config.json",
-			"--karg", "$ignition_firstboot",
-			"--karg", defaultIgnitionPlatformId,
-			"--image", osImage)
-		expectExec("", nil, "ostree", "admin", "finalize-staged")
+	It("copies the network files to /boot when --copy-network is provided on an older target", func() {
+		expectDeployWithoutNodeImage()
+		expectDetectCopyScript(oldCopyScript)
+		expectBootNetworkCopy("/etc/NetworkManager/system-connections")
+		expectIgnitionSetup()
 
-		expectExec("", nil, "mkdir", "/boot/coreos-firstboot-network")
-		expectExec("", nil, "rsync", "-avL", "--exclude=*/",
-			"/etc/NetworkManager/system-connections/", "/boot/coreos-firstboot-network/")
-		expectExec("", nil, "touch", "/boot/coreos-firstboot-network.deliberate")
+		installerArgs := []string{"--copy-network"}
+		Expect(o.WriteImageToExistingRoot(io.Discard, ignitionPath, installerArgs)).To(Succeed())
+	})
+
+	It("copies the network files to /boot when the target copy script is missing", func() {
+		expectDeployWithoutNodeImage()
+		expectExec("", nil, "find", "/ostree/deploy/install/deploy",
+			"-name", "coreos-copy-firstboot-network.sh")
+		expectBootNetworkCopy("/etc/NetworkManager/system-connections")
+		expectIgnitionSetup()
+
+		installerArgs := []string{"--copy-network"}
+		Expect(o.WriteImageToExistingRoot(io.Discard, ignitionPath, installerArgs)).To(Succeed())
+	})
+
+	It("embeds the network files in the initramfs when the target no longer reads /boot", func() {
+		expectDeployWithoutNodeImage()
+		expectDetectCopyScript(newCopyScript)
+		expectInitramfsEmbed("/etc/NetworkManager/system-connections", keyfilePath, "x86_64")
+		expectIgnitionSetup()
+
+		installerArgs := []string{"--copy-network"}
+		Expect(o.WriteImageToExistingRoot(io.Discard, ignitionPath, installerArgs)).To(Succeed())
+	})
+
+	It("embeds the network files from --network-dir when the target no longer reads /boot", func() {
+		const customDir = "/var/custom-keyfiles"
+		const customKeyfile = customDir + "/eth0.nmconnection"
+		expectDeployWithoutNodeImage()
+		expectDetectCopyScript(newCopyScript)
+		expectInitramfsEmbed(customDir, customKeyfile, "x86_64")
+		expectIgnitionSetup()
+
+		installerArgs := []string{"--copy-network", "--network-dir", customDir}
+		Expect(o.WriteImageToExistingRoot(io.Discard, ignitionPath, installerArgs)).To(Succeed())
+	})
+
+	It("skips wrapping when the target no longer reads /boot and no keyfiles are present", func() {
+		expectDeployWithoutNodeImage()
+		expectDetectCopyScript(newCopyScript)
+		expectExec("", nil, "find", "-L", "/etc/NetworkManager/system-connections",
+			"-maxdepth", "1", "-type", "f")
+		expectIgnitionSetup()
+
+		installerArgs := []string{"--copy-network"}
+		Expect(o.WriteImageToExistingRoot(io.Discard, ignitionPath, installerArgs)).To(Succeed())
+	})
+
+	It("re-runs zipl after embedding firstboot network configuration on s390x", func() {
+		expectDeployWithoutNodeImage()
+		expectDetectCopyScript(newCopyScript)
+		expectInitramfsEmbed("/etc/NetworkManager/system-connections", keyfilePath, "s390x")
+		expectExec("", nil, "zipl")
 		expectIgnitionSetup()
 
 		installerArgs := []string{"--copy-network"}
@@ -1610,5 +1690,43 @@ var _ = Describe("networkKeyfileDir", func() {
 		Expect(withArgs("--copy-network", "--network-dir").networkKeyfileDir()).
 			To(Equal("/etc/NetworkManager/system-connections"),
 				"a malformed argument must fall back to the default rather than panic")
+	})
+})
+
+var _ = Describe("firstboot network helpers", func() {
+	It("treats the pre-0.27 copy script as reading from /boot", func() {
+		script := "bootmnt=/mnt/boot_partition\nbootdev=/dev/disk/by-label/boot\n"
+		Expect(copyScriptReadsFirstbootNetworkFromBoot(script)).To(BeTrue())
+	})
+	It("treats a literal /boot/coreos-firstboot-network path as reading from /boot", func() {
+		Expect(copyScriptReadsFirstbootNetworkFromBoot("cp /boot/coreos-firstboot-network/* dest")).
+			To(BeTrue())
+	})
+	It("treats the initramfs-only copy script as not reading from /boot", func() {
+		script := "etc_firstboot_network_dir=\"/etc/coreos-firstboot-network\"\n"
+		Expect(copyScriptReadsFirstbootNetworkFromBoot(script)).To(BeFalse())
+	})
+	It("picks the last sorted BLS entry", func() {
+		Expect(latestBlsEntry("ostree-2-install.conf\nostree-1-rhcos.conf\n")).
+			To(Equal("ostree-2-install.conf"))
+	})
+	It("returns empty when there are no BLS conf files", func() {
+		Expect(latestBlsEntry("README\n")).To(BeEmpty())
+	})
+	It("uses the last initrd line from a BLS entry", func() {
+		contents := "linux /ostree/install-abc/vmlinuz\ninitrd /ostree/old/initramfs.img\ninitrd /ostree/install-abc/initramfs.img\n"
+		Expect(initrdPathFromBls(contents)).To(Equal("/ostree/install-abc/initramfs.img"))
+	})
+	It("resolves a BLS initrd path under /boot", func() {
+		Expect(resolveBlsPath("/boot", "/ostree/install-abc/initramfs.img")).
+			To(Equal("/boot/ostree/install-abc/initramfs.img"))
+	})
+	It("parses and sorts find output", func() {
+		Expect(parseFindFiles("/dir/b.nmconnection\n\n/dir/a.nmconnection\n")).
+			To(Equal([]string{"/dir/a.nmconnection", "/dir/b.nmconnection"}))
+	})
+	It("returns the first non-empty line", func() {
+		Expect(firstNonEmptyLine("\n  /path/script.sh\n/other\n")).To(Equal("/path/script.sh"))
+		Expect(firstNonEmptyLine("\n")).To(BeEmpty())
 	})
 })

@@ -18,6 +18,7 @@ import (
 	"regexp"
 	"runtime"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"text/template"
@@ -51,7 +52,11 @@ const (
 	networkManagerKeyfileDir        = "/etc/NetworkManager/system-connections"
 	firstBootNetworkDirOnBoot       = "/mnt/boot/coreos-firstboot-network"
 	firstBootNetworkSentinelOnBoot  = "/mnt/boot/coreos-firstboot-network.deliberate"
+	firstBootNetworkDir             = "/boot/coreos-firstboot-network"
 	firstBootNetworkSentinel        = "/boot/coreos-firstboot-network.deliberate"
+	firstBootNetworkInitrdFragment  = "/run/assisted-firstboot-network.img"
+	copyFirstbootNetworkScriptName  = "coreos-copy-firstboot-network.sh"
+	blsEntriesDir                   = "/boot/loader/entries"
 	networkDirArg                   = "--network-dir"
 )
 
@@ -254,15 +259,54 @@ func (o *ops) configureFirstBootNetworking(liveLogger io.Writer, installerArgs [
 		return nil
 	}
 
+	readsFromBoot, err := o.targetReadsFirstbootNetworkFromBoot(liveLogger)
+	if err != nil {
+		return err
+	}
+	if readsFromBoot {
+		return o.copyFirstBootNetworkToBoot(liveLogger, installerArgs)
+	}
+	return o.embedFirstBootNetworkInInitramfs(liveLogger, installerArgs)
+}
+
+// targetReadsFirstbootNetworkFromBoot inspects the newly deployed ostree image, not the
+// live discovery OS. WriteImageToExistingRoot can install a CoreosImage older or newer
+// than the running system.
+func (o *ops) targetReadsFirstbootNetworkFromBoot(liveLogger io.Writer) (bool, error) {
+	deployDir := path.Join("/ostree/deploy", installStateRootName, "deploy")
+	out, err := o.ExecPrivilegeCommand(liveLogger, "find", deployDir, "-name", copyFirstbootNetworkScriptName)
+	if err != nil {
+		return false, errors.Wrapf(err, "failed to locate firstboot network copy script in %s: %s", deployDir, out)
+	}
+	scriptPath := firstNonEmptyLine(out)
+	if scriptPath == "" {
+		o.log.Info("firstboot network copy script not found in target deployment; copying to /boot")
+		return true, nil
+	}
+
+	out, err = o.ExecPrivilegeCommand(liveLogger, "cat", scriptPath)
+	if err != nil {
+		return false, errors.Wrapf(err, "failed to read firstboot network copy script %s: %s", scriptPath, out)
+	}
+	return copyScriptReadsFirstbootNetworkFromBoot(out), nil
+}
+
+func copyScriptReadsFirstbootNetworkFromBoot(script string) bool {
+	return strings.Contains(script, "/boot/coreos-firstboot-network") ||
+		strings.Contains(script, "/dev/disk/by-label/boot") ||
+		strings.Contains(script, "boot_partition")
+}
+
+func (o *ops) copyFirstBootNetworkToBoot(liveLogger io.Writer, installerArgs []string) error {
 	keyfileDir := networkKeyfileDirFromArgs(installerArgs)
-	o.log.Infof("copying network files from %s to /boot/coreos-firstboot-network", keyfileDir)
-	out, err := o.ExecPrivilegeCommand(liveLogger, "mkdir", "/boot/coreos-firstboot-network")
+	o.log.Infof("copying network files from %s to %s", keyfileDir, firstBootNetworkDir)
+	out, err := o.ExecPrivilegeCommand(liveLogger, "mkdir", firstBootNetworkDir)
 	if err != nil {
 		return errors.Wrapf(err, "failed to create firstboot network directory: %s", out)
 	}
 
 	out, err = o.ExecPrivilegeCommand(liveLogger, "rsync", "-avL", "--exclude=*/",
-		keyfileDir+"/", "/boot/coreos-firstboot-network/")
+		keyfileDir+"/", firstBootNetworkDir+"/")
 	if err != nil {
 		return errors.Wrapf(err, "failed to copy network files to firstboot network directory: %s", out)
 	}
@@ -274,6 +318,148 @@ func (o *ops) configureFirstBootNetworking(liveLogger io.Writer, installerArgs [
 	}
 
 	return nil
+}
+
+func (o *ops) embedFirstBootNetworkInInitramfs(liveLogger io.Writer, installerArgs []string) error {
+	keyfileDir := networkKeyfileDirFromArgs(installerArgs)
+	o.log.Infof("embedding network files from %s into the target initramfs", keyfileDir)
+
+	keyfiles, err := o.listNetworkKeyfiles(liveLogger, keyfileDir)
+	if err != nil {
+		return err
+	}
+	if len(keyfiles) == 0 {
+		o.log.Infof("no networking configuration files found in %s, skipping", keyfileDir)
+		return nil
+	}
+
+	initramfs, err := o.defaultBlsInitramfsPath(liveLogger)
+	if err != nil {
+		return err
+	}
+
+	wrapArgs := []string{"pxe", "network", "wrap"}
+	for _, f := range keyfiles {
+		wrapArgs = append(wrapArgs, "-k", f)
+	}
+	wrapArgs = append(wrapArgs, "-o", firstBootNetworkInitrdFragment)
+	out, err := o.ExecPrivilegeCommand(liveLogger, coreosInstallerExecutable, wrapArgs...)
+	if err != nil {
+		return errors.Wrapf(err, "failed to wrap firstboot network configuration: %s", out)
+	}
+
+	out, err = o.ExecPrivilegeCommand(liveLogger, "dd",
+		"if="+firstBootNetworkInitrdFragment,
+		"of="+initramfs,
+		"oflag=append",
+		"conv=notrunc")
+	if err != nil {
+		return errors.Wrapf(err, "failed to append firstboot network configuration to initramfs %s: %s", initramfs, out)
+	}
+
+	out, err = o.ExecPrivilegeCommand(liveLogger, "rm", "-f", firstBootNetworkInitrdFragment)
+	if err != nil {
+		return errors.Wrapf(err, "failed to remove temporary firstboot network initrd: %s", out)
+	}
+
+	return o.ziplIfS390x(liveLogger)
+}
+
+func (o *ops) listNetworkKeyfiles(liveLogger io.Writer, keyfileDir string) ([]string, error) {
+	out, err := o.ExecPrivilegeCommand(liveLogger, "find", "-L", keyfileDir, "-maxdepth", "1", "-type", "f")
+	if err != nil {
+		return nil, errors.Wrapf(err, "failed to list network keyfiles in %s: %s", keyfileDir, out)
+	}
+	return parseFindFiles(out), nil
+}
+
+func (o *ops) defaultBlsInitramfsPath(liveLogger io.Writer) (string, error) {
+	out, err := o.ExecPrivilegeCommand(liveLogger, "ls", "-1", blsEntriesDir)
+	if err != nil {
+		return "", errors.Wrapf(err, "failed to list BLS entries in %s: %s", blsEntriesDir, out)
+	}
+	entry := latestBlsEntry(out)
+	if entry == "" {
+		return "", errors.Errorf("found no BLS entries in %s", blsEntriesDir)
+	}
+
+	entryPath := path.Join(blsEntriesDir, entry)
+	out, err = o.ExecPrivilegeCommand(liveLogger, "cat", entryPath)
+	if err != nil {
+		return "", errors.Wrapf(err, "failed to read BLS entry %s: %s", entryPath, out)
+	}
+	initrd := initrdPathFromBls(out)
+	if initrd == "" {
+		return "", errors.Errorf("missing initrd in BLS entry %s", entryPath)
+	}
+	return resolveBlsPath("/boot", initrd), nil
+}
+
+func (o *ops) ziplIfS390x(liveLogger io.Writer) error {
+	out, err := o.ExecPrivilegeCommand(liveLogger, "uname", "-m")
+	if err != nil {
+		return errors.Wrapf(err, "failed to determine architecture: %s", out)
+	}
+	if strings.TrimSpace(out) != "s390x" {
+		return nil
+	}
+
+	o.log.Info("re-running zipl after embedding firstboot network configuration in the initramfs")
+	out, err = o.ExecPrivilegeCommand(liveLogger, "zipl")
+	if err != nil {
+		return errors.Wrapf(err, "failed to run zipl after initramfs update: %s", out)
+	}
+	return nil
+}
+
+func firstNonEmptyLine(s string) string {
+	for _, line := range strings.Split(s, "\n") {
+		if t := strings.TrimSpace(line); t != "" {
+			return t
+		}
+	}
+	return ""
+}
+
+func parseFindFiles(s string) []string {
+	var files []string
+	for _, line := range strings.Split(s, "\n") {
+		if t := strings.TrimSpace(line); t != "" {
+			files = append(files, t)
+		}
+	}
+	sort.Strings(files)
+	return files
+}
+
+func latestBlsEntry(entriesOutput string) string {
+	var confs []string
+	for _, line := range strings.Split(entriesOutput, "\n") {
+		name := strings.TrimSpace(line)
+		if strings.HasSuffix(name, ".conf") {
+			confs = append(confs, name)
+		}
+	}
+	if len(confs) == 0 {
+		return ""
+	}
+	sort.Strings(confs)
+	return confs[len(confs)-1]
+}
+
+func initrdPathFromBls(contents string) string {
+	initrd := ""
+	for _, line := range strings.Split(contents, "\n") {
+		key, value, ok := strings.Cut(strings.TrimSpace(line), " ")
+		if ok && key == "initrd" {
+			initrd = strings.TrimSpace(value)
+		}
+	}
+	return initrd
+}
+
+func resolveBlsPath(bootMount, blsPath string) string {
+	return path.Join(bootMount, strings.TrimPrefix(blsPath, "/"))
 }
 
 func (o *ops) configureFirstBootIgnition(liveLogger io.Writer, ignitionPath string) error {
